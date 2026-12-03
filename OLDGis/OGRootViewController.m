@@ -7,7 +7,9 @@
 @property (nonatomic, strong) CLLocationManager *locationManager;
 @property (nonatomic, strong) CLLocation *lastUserLocation;
 @property (nonatomic, strong) UIView *bottomSheet;
+@property (nonatomic, strong) UIButton *sheetHandleButton;
 @property (nonatomic, strong) UIButton *locationButton;
+@property (nonatomic, strong) NSLayoutConstraint *bottomSheetHeightConstraint;
 @property (nonatomic, strong) UITextField *searchField;
 @property (nonatomic, strong) UILabel *statusTitleLabel;
 @property (nonatomic, strong) UILabel *statusDetailLabel;
@@ -15,6 +17,9 @@
 @property (nonatomic, strong) MKLocalSearch *activeSearch;
 @property (nonatomic, assign) BOOL hasCenteredOnUserLocation;
 @property (nonatomic, assign) BOOL shouldCenterOnNextLocation;
+@property (nonatomic, assign) BOOL isSheetExpanded;
+@property (nonatomic, assign) BOOL isDraggingSheet;
+@property (nonatomic, assign) CGFloat sheetHeightAtPanStart;
 @end
 
 @implementation OGRootViewController
@@ -31,6 +36,13 @@
     self.locationManager.delegate = self;
     self.locationManager.desiredAccuracy = kCLLocationAccuracyBest;
     [self handleAuthorizationStatus:[CLLocationManager authorizationStatus]];
+}
+
+- (void)viewDidLayoutSubviews {
+    [super viewDidLayoutSubviews];
+    if (self.bottomSheetHeightConstraint && !self.isDraggingSheet) {
+        self.bottomSheetHeightConstraint.constant = [self heightForBottomSheetState];
+    }
 }
 
 - (void)setupMap {
@@ -66,11 +78,23 @@
     self.bottomSheet.clipsToBounds = YES;
     [self.view addSubview:self.bottomSheet];
 
+    self.isSheetExpanded = NO;
+    self.sheetHandleButton = [UIButton buttonWithType:UIButtonTypeCustom];
+    self.sheetHandleButton.translatesAutoresizingMaskIntoConstraints = NO;
+    self.sheetHandleButton.accessibilityLabel = @"Развернуть панель";
+    self.sheetHandleButton.accessibilityHint = @"Нажмите или потяните, чтобы изменить размер панели";
+    [self.sheetHandleButton addTarget:self action:@selector(toggleBottomSheet) forControlEvents:UIControlEventTouchUpInside];
+    [self.bottomSheet addSubview:self.sheetHandleButton];
+
+    UIPanGestureRecognizer *sheetPanGesture = [[UIPanGestureRecognizer alloc] initWithTarget:self
+                                                                                       action:@selector(handleBottomSheetPan:)];
+    [self.sheetHandleButton addGestureRecognizer:sheetPanGesture];
+
     UIView *handle = [[UIView alloc] init];
     handle.translatesAutoresizingMaskIntoConstraints = NO;
     handle.backgroundColor = [UIColor colorWithWhite:0.35 alpha:1.0];
     handle.layer.cornerRadius = 2.0;
-    [self.bottomSheet addSubview:handle];
+    [self.sheetHandleButton addSubview:handle];
 
     UIScrollView *contentScrollView = [[UIScrollView alloc] init];
     contentScrollView.translatesAutoresizingMaskIntoConstraints = NO;
@@ -92,6 +116,7 @@
 
     UIView *bottomNavigation = [self makeBottomNavigation];
     [self.bottomSheet addSubview:bottomNavigation];
+    self.bottomSheetHeightConstraint = [self.bottomSheet.heightAnchor constraintEqualToConstant:0.0];
 
     self.locationButton = [UIButton buttonWithType:UIButtonTypeSystem];
     self.locationButton.translatesAutoresizingMaskIntoConstraints = NO;
@@ -112,16 +137,20 @@
         [self.bottomSheet.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor],
         [self.bottomSheet.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor],
         [self.bottomSheet.bottomAnchor constraintEqualToAnchor:self.view.bottomAnchor],
-        [self.bottomSheet.heightAnchor constraintEqualToAnchor:self.view.heightAnchor multiplier:0.66],
+        self.bottomSheetHeightConstraint,
 
-        [handle.topAnchor constraintEqualToAnchor:self.bottomSheet.topAnchor constant:9.0],
-        [handle.centerXAnchor constraintEqualToAnchor:self.bottomSheet.centerXAnchor],
+        [self.sheetHandleButton.leadingAnchor constraintEqualToAnchor:self.bottomSheet.leadingAnchor],
+        [self.sheetHandleButton.trailingAnchor constraintEqualToAnchor:self.bottomSheet.trailingAnchor],
+        [self.sheetHandleButton.topAnchor constraintEqualToAnchor:self.bottomSheet.topAnchor],
+        [self.sheetHandleButton.heightAnchor constraintEqualToConstant:28.0],
+        [handle.centerXAnchor constraintEqualToAnchor:self.sheetHandleButton.centerXAnchor],
+        [handle.centerYAnchor constraintEqualToAnchor:self.sheetHandleButton.centerYAnchor],
         [handle.widthAnchor constraintEqualToConstant:38.0],
         [handle.heightAnchor constraintEqualToConstant:4.0],
 
         [contentScrollView.leadingAnchor constraintEqualToAnchor:self.bottomSheet.leadingAnchor],
         [contentScrollView.trailingAnchor constraintEqualToAnchor:self.bottomSheet.trailingAnchor],
-        [contentScrollView.topAnchor constraintEqualToAnchor:handle.bottomAnchor constant:9.0],
+        [contentScrollView.topAnchor constraintEqualToAnchor:self.sheetHandleButton.bottomAnchor],
         [contentScrollView.bottomAnchor constraintEqualToAnchor:bottomNavigation.topAnchor],
 
         [contentStack.leadingAnchor constraintEqualToAnchor:contentScrollView.contentLayoutGuide.leadingAnchor constant:16.0],
@@ -140,6 +169,60 @@
         [self.locationButton.widthAnchor constraintEqualToConstant:48.0],
         [self.locationButton.heightAnchor constraintEqualToConstant:48.0]
     ]];
+}
+
+- (CGFloat)heightForBottomSheetState {
+    CGFloat viewHeight = CGRectGetHeight(self.view.bounds);
+    return self.isSheetExpanded ? viewHeight * 0.66 : MAX(160.0, viewHeight * 0.40);
+}
+
+- (void)toggleBottomSheet {
+    [self setBottomSheetExpanded:!self.isSheetExpanded animated:YES];
+}
+
+- (void)setBottomSheetExpanded:(BOOL)expanded animated:(BOOL)animated {
+    self.isDraggingSheet = NO;
+    self.isSheetExpanded = expanded;
+    self.sheetHandleButton.accessibilityLabel = expanded ? @"Свернуть панель" : @"Развернуть панель";
+    self.bottomSheetHeightConstraint.constant = [self heightForBottomSheetState];
+
+    void (^layoutChanges)(void) = ^{
+        [self.view layoutIfNeeded];
+    };
+    if (animated) {
+        [UIView animateWithDuration:0.28
+                              delay:0.0
+                            options:UIViewAnimationOptionCurveEaseInOut
+                         animations:layoutChanges
+                         completion:nil];
+    } else {
+        layoutChanges();
+    }
+}
+
+- (void)handleBottomSheetPan:(UIPanGestureRecognizer *)gesture {
+    CGFloat viewHeight = CGRectGetHeight(self.view.bounds);
+    CGFloat collapsedHeight = MAX(160.0, viewHeight * 0.40);
+    CGFloat expandedHeight = viewHeight * 0.66;
+
+    if (gesture.state == UIGestureRecognizerStateBegan) {
+        self.isDraggingSheet = YES;
+        self.sheetHeightAtPanStart = self.bottomSheetHeightConstraint.constant;
+    } else if (gesture.state == UIGestureRecognizerStateChanged) {
+        CGFloat translation = [gesture translationInView:self.view].y;
+        CGFloat proposedHeight = self.sheetHeightAtPanStart - translation;
+        self.bottomSheetHeightConstraint.constant = MIN(expandedHeight, MAX(collapsedHeight, proposedHeight));
+        [self.view layoutIfNeeded];
+    } else if (gesture.state == UIGestureRecognizerStateEnded ||
+               gesture.state == UIGestureRecognizerStateCancelled ||
+               gesture.state == UIGestureRecognizerStateFailed) {
+        CGFloat midpoint = (collapsedHeight + expandedHeight) / 2.0;
+        CGFloat velocity = [gesture velocityInView:self.view].y;
+        BOOL expand = self.bottomSheetHeightConstraint.constant >= midpoint;
+        if (velocity < -450.0) expand = YES;
+        if (velocity > 450.0) expand = NO;
+        [self setBottomSheetExpanded:expand animated:YES];
+    }
 }
 
 - (UIView *)makeSearchCard {

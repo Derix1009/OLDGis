@@ -1,0 +1,34 @@
+name: OLDGis
+options:
+bundleIdPrefix: com.derix.oldgis
+deploymentTarget:
+iOS: "11.0"
+targets:
+OLDGis:
+type: application
+platform: iOS
+deploymentTarget: "11.0"
+sources:
+  - path: main.m
+  - path: OGAppDelegate.h
+  - path: OGAppDelegate.m
+  - path: OGRootViewController.h
+  - path: OGRootViewController.m
+  - path: OGConfig.h
+info:
+  path: Resources/Info.plist
+  properties:
+    CFBundleIdentifier: com.derix.oldgis
+    CFBundleName: OLDGis
+    CFBundleExecutable: OLDGis
+    MinimumOSVersion: "11.0"
+    UILaunchStoryboardName: LaunchScreen
+settings:
+  base:
+    PRODUCT_BUNDLE_IDENTIFIER: com.derix.oldgis
+    ARCHS: arm64
+    ONLY_ACTIVE_ARCH: NO
+    IPHONEOS_DEPLOYMENT_TARGET: "11.0"
+    CODE_SIGNING_ALLOWED: NO
+    CODE_SIGNING_REQUIRED: NO
+    CODE_SIGNING_IDENTITY: ""

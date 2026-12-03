@@ -5,192 +5,438 @@
 @interface OGRootViewController () <UITextFieldDelegate, CLLocationManagerDelegate>
 @property (nonatomic, strong) MKMapView *mapView;
 @property (nonatomic, strong) CLLocationManager *locationManager;
+@property (nonatomic, strong) CLLocation *lastUserLocation;
+@property (nonatomic, strong) UIView *bottomSheet;
+@property (nonatomic, strong) UIButton *locationButton;
 @property (nonatomic, strong) UITextField *searchField;
 @property (nonatomic, strong) UILabel *statusTitleLabel;
 @property (nonatomic, strong) UILabel *statusDetailLabel;
 @property (nonatomic, strong) NSMutableArray<MKPointAnnotation *> *searchAnnotations;
 @property (nonatomic, strong) MKLocalSearch *activeSearch;
 @property (nonatomic, assign) BOOL hasCenteredOnUserLocation;
+@property (nonatomic, assign) BOOL shouldCenterOnNextLocation;
 @end
 
 @implementation OGRootViewController
 
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.view.backgroundColor = [UIColor whiteColor];
+    self.view.backgroundColor = [self panelColor];
     self.searchAnnotations = [NSMutableArray array];
 
-    self.mapView = [[MKMapView alloc] initWithFrame:self.view.bounds];
-    self.mapView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-    self.mapView.showsUserLocation = YES;
-    [self.view addSubview:self.mapView];
-
+    [self setupMap];
     [self setupMapControls];
 
     self.locationManager = [[CLLocationManager alloc] init];
     self.locationManager.delegate = self;
-    [self.locationManager requestWhenInUseAuthorization];
-    [self.locationManager startUpdatingLocation];
+    self.locationManager.desiredAccuracy = kCLLocationAccuracyBest;
+    [self handleAuthorizationStatus:[CLLocationManager authorizationStatus]];
+}
+
+- (void)setupMap {
+    self.mapView = [[MKMapView alloc] initWithFrame:CGRectZero];
+    self.mapView.translatesAutoresizingMaskIntoConstraints = NO;
+    self.mapView.mapType = MKMapTypeMutedStandard;
+    self.mapView.showsUserLocation = YES;
+    [self.view addSubview:self.mapView];
+
+    UIView *mapTint = [[UIView alloc] init];
+    mapTint.translatesAutoresizingMaskIntoConstraints = NO;
+    mapTint.backgroundColor = [UIColor colorWithRed:0.08 green:0.06 blue:0.15 alpha:0.38];
+    mapTint.userInteractionEnabled = NO;
+    [self.view addSubview:mapTint];
+
+    [NSLayoutConstraint activateConstraints:@[
+        [self.mapView.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor],
+        [self.mapView.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor],
+        [self.mapView.topAnchor constraintEqualToAnchor:self.view.topAnchor],
+        [self.mapView.bottomAnchor constraintEqualToAnchor:self.view.bottomAnchor],
+        [mapTint.leadingAnchor constraintEqualToAnchor:self.mapView.leadingAnchor],
+        [mapTint.trailingAnchor constraintEqualToAnchor:self.mapView.trailingAnchor],
+        [mapTint.topAnchor constraintEqualToAnchor:self.mapView.topAnchor],
+        [mapTint.bottomAnchor constraintEqualToAnchor:self.mapView.bottomAnchor]
+    ]];
 }
 
 - (void)setupMapControls {
-    UILayoutGuide *safeArea = self.view.safeAreaLayoutGuide;
+    self.bottomSheet = [[UIView alloc] init];
+    self.bottomSheet.translatesAutoresizingMaskIntoConstraints = NO;
+    self.bottomSheet.backgroundColor = [self panelColor];
+    self.bottomSheet.layer.cornerRadius = 24.0;
+    self.bottomSheet.clipsToBounds = YES;
+    [self.view addSubview:self.bottomSheet];
 
+    UIView *handle = [[UIView alloc] init];
+    handle.translatesAutoresizingMaskIntoConstraints = NO;
+    handle.backgroundColor = [UIColor colorWithWhite:0.35 alpha:1.0];
+    handle.layer.cornerRadius = 2.0;
+    [self.bottomSheet addSubview:handle];
+
+    UIScrollView *contentScrollView = [[UIScrollView alloc] init];
+    contentScrollView.translatesAutoresizingMaskIntoConstraints = NO;
+    contentScrollView.showsVerticalScrollIndicator = NO;
+    [self.bottomSheet addSubview:contentScrollView];
+
+    UIStackView *contentStack = [[UIStackView alloc] init];
+    contentStack.translatesAutoresizingMaskIntoConstraints = NO;
+    contentStack.axis = UILayoutConstraintAxisVertical;
+    contentStack.spacing = 10.0;
+    [contentScrollView addSubview:contentStack];
+
+    [contentStack addArrangedSubview:[self makeSearchCard]];
+    [contentStack addArrangedSubview:[self makeLocationCard]];
+    [contentStack addArrangedSubview:[self makeSectionTitle:@"Популярные места"]];
+    [contentStack addArrangedSubview:[self makeCategoryScrollView]];
+    [contentStack addArrangedSubview:[self makeSectionTitle:@"Интересное рядом"]];
+    [contentStack addArrangedSubview:[self makeNearbyCard]];
+
+    UIView *bottomNavigation = [self makeBottomNavigation];
+    [self.bottomSheet addSubview:bottomNavigation];
+
+    self.locationButton = [UIButton buttonWithType:UIButtonTypeSystem];
+    self.locationButton.translatesAutoresizingMaskIntoConstraints = NO;
+    [self.locationButton setTitle:@"◎" forState:UIControlStateNormal];
+    [self.locationButton setTitleColor:[self accentColor] forState:UIControlStateNormal];
+    self.locationButton.titleLabel.font = [UIFont systemFontOfSize:25.0 weight:UIFontWeightMedium];
+    self.locationButton.backgroundColor = [self cardColor];
+    self.locationButton.layer.cornerRadius = 24.0;
+    self.locationButton.layer.shadowColor = [UIColor blackColor].CGColor;
+    self.locationButton.layer.shadowOpacity = 0.28;
+    self.locationButton.layer.shadowRadius = 9.0;
+    self.locationButton.layer.shadowOffset = CGSizeMake(0.0, 3.0);
+    self.locationButton.accessibilityLabel = @"Моё местоположение";
+    [self.locationButton addTarget:self action:@selector(centerOnUserLocation) forControlEvents:UIControlEventTouchUpInside];
+    [self.view addSubview:self.locationButton];
+
+    [NSLayoutConstraint activateConstraints:@[
+        [self.bottomSheet.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor],
+        [self.bottomSheet.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor],
+        [self.bottomSheet.bottomAnchor constraintEqualToAnchor:self.view.bottomAnchor],
+        [self.bottomSheet.heightAnchor constraintEqualToAnchor:self.view.heightAnchor multiplier:0.66],
+
+        [handle.topAnchor constraintEqualToAnchor:self.bottomSheet.topAnchor constant:9.0],
+        [handle.centerXAnchor constraintEqualToAnchor:self.bottomSheet.centerXAnchor],
+        [handle.widthAnchor constraintEqualToConstant:38.0],
+        [handle.heightAnchor constraintEqualToConstant:4.0],
+
+        [contentScrollView.leadingAnchor constraintEqualToAnchor:self.bottomSheet.leadingAnchor],
+        [contentScrollView.trailingAnchor constraintEqualToAnchor:self.bottomSheet.trailingAnchor],
+        [contentScrollView.topAnchor constraintEqualToAnchor:handle.bottomAnchor constant:9.0],
+        [contentScrollView.bottomAnchor constraintEqualToAnchor:bottomNavigation.topAnchor],
+
+        [contentStack.leadingAnchor constraintEqualToAnchor:contentScrollView.contentLayoutGuide.leadingAnchor constant:16.0],
+        [contentStack.trailingAnchor constraintEqualToAnchor:contentScrollView.contentLayoutGuide.trailingAnchor constant:-16.0],
+        [contentStack.topAnchor constraintEqualToAnchor:contentScrollView.contentLayoutGuide.topAnchor constant:4.0],
+        [contentStack.bottomAnchor constraintEqualToAnchor:contentScrollView.contentLayoutGuide.bottomAnchor constant:-12.0],
+        [contentStack.widthAnchor constraintEqualToAnchor:contentScrollView.frameLayoutGuide.widthAnchor constant:-32.0],
+
+        [bottomNavigation.leadingAnchor constraintEqualToAnchor:self.bottomSheet.leadingAnchor],
+        [bottomNavigation.trailingAnchor constraintEqualToAnchor:self.bottomSheet.trailingAnchor],
+        [bottomNavigation.bottomAnchor constraintEqualToAnchor:self.bottomSheet.bottomAnchor],
+        [bottomNavigation.heightAnchor constraintEqualToConstant:58.0],
+
+        [self.locationButton.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor constant:-18.0],
+        [self.locationButton.bottomAnchor constraintEqualToAnchor:self.bottomSheet.topAnchor constant:-14.0],
+        [self.locationButton.widthAnchor constraintEqualToConstant:48.0],
+        [self.locationButton.heightAnchor constraintEqualToConstant:48.0]
+    ]];
+}
+
+- (UIView *)makeSearchCard {
     UIView *searchCard = [[UIView alloc] init];
     searchCard.translatesAutoresizingMaskIntoConstraints = NO;
-    searchCard.backgroundColor = [UIColor whiteColor];
+    searchCard.backgroundColor = [self cardColor];
     searchCard.layer.cornerRadius = 14.0;
-    searchCard.layer.shadowColor = [UIColor blackColor].CGColor;
-    searchCard.layer.shadowOpacity = 0.14;
-    searchCard.layer.shadowRadius = 12.0;
-    searchCard.layer.shadowOffset = CGSizeMake(0, 4);
-    [self.view addSubview:searchCard];
 
     UILabel *searchIcon = [[UILabel alloc] init];
     searchIcon.translatesAutoresizingMaskIntoConstraints = NO;
     searchIcon.text = @"⌕";
-    searchIcon.font = [UIFont systemFontOfSize:28.0 weight:UIFontWeightRegular];
+    searchIcon.font = [UIFont systemFontOfSize:29.0 weight:UIFontWeightRegular];
     searchIcon.textColor = [self secondaryTextColor];
     searchIcon.textAlignment = NSTextAlignmentCenter;
     [searchCard addSubview:searchIcon];
 
     self.searchField = [[UITextField alloc] init];
     self.searchField.translatesAutoresizingMaskIntoConstraints = NO;
-    self.searchField.placeholder = @"Куда отправимся?";
-    self.searchField.font = [UIFont systemFontOfSize:16.0];
+    self.searchField.placeholder = @"Поиск";
+    self.searchField.font = [UIFont systemFontOfSize:18.0];
     self.searchField.textColor = [self primaryTextColor];
+    self.searchField.tintColor = [self accentColor];
+    self.searchField.keyboardAppearance = UIKeyboardAppearanceDark;
     self.searchField.returnKeyType = UIReturnKeySearch;
     self.searchField.clearButtonMode = UITextFieldViewModeWhileEditing;
     self.searchField.delegate = self;
     [searchCard addSubview:self.searchField];
 
-    UIScrollView *categoryScrollView = [[UIScrollView alloc] init];
-    categoryScrollView.translatesAutoresizingMaskIntoConstraints = NO;
-    categoryScrollView.showsHorizontalScrollIndicator = NO;
-    [self.view addSubview:categoryScrollView];
-
-    UIStackView *categoryStack = [[UIStackView alloc] init];
-    categoryStack.translatesAutoresizingMaskIntoConstraints = NO;
-    categoryStack.axis = UILayoutConstraintAxisHorizontal;
-    categoryStack.spacing = 8.0;
-    [categoryScrollView addSubview:categoryStack];
-
-    for (NSString *category in @[@"Кафе", @"Аптеки", @"Магазины", @"Банкоматы"]) {
-        UIButton *button = [UIButton buttonWithType:UIButtonTypeSystem];
-        button.translatesAutoresizingMaskIntoConstraints = NO;
-        [button setTitle:category forState:UIControlStateNormal];
-        [button setTitleColor:[self primaryTextColor] forState:UIControlStateNormal];
-        button.titleLabel.font = [UIFont systemFontOfSize:14.0 weight:UIFontWeightMedium];
-        button.backgroundColor = [UIColor whiteColor];
-        button.layer.cornerRadius = 17.0;
-        button.layer.shadowColor = [UIColor blackColor].CGColor;
-        button.layer.shadowOpacity = 0.10;
-        button.layer.shadowRadius = 7.0;
-        button.layer.shadowOffset = CGSizeMake(0, 2);
-        button.contentEdgeInsets = UIEdgeInsetsMake(0, 14, 0, 14);
-        [button addTarget:self action:@selector(categoryButtonTapped:) forControlEvents:UIControlEventTouchUpInside];
-        [categoryStack addArrangedSubview:button];
-        [button.heightAnchor constraintEqualToConstant:36.0].active = YES;
-    }
-
-    UIView *informationCard = [[UIView alloc] init];
-    informationCard.translatesAutoresizingMaskIntoConstraints = NO;
-    informationCard.backgroundColor = [UIColor whiteColor];
-    informationCard.layer.cornerRadius = 20.0;
-    informationCard.layer.shadowColor = [UIColor blackColor].CGColor;
-    informationCard.layer.shadowOpacity = 0.16;
-    informationCard.layer.shadowRadius = 14.0;
-    informationCard.layer.shadowOffset = CGSizeMake(0, 4);
-    [self.view addSubview:informationCard];
-
-    self.statusTitleLabel = [[UILabel alloc] init];
-    self.statusTitleLabel.translatesAutoresizingMaskIntoConstraints = NO;
-    self.statusTitleLabel.text = @"Карта вокруг вас";
-    self.statusTitleLabel.font = [UIFont systemFontOfSize:17.0 weight:UIFontWeightSemibold];
-    self.statusTitleLabel.textColor = [self primaryTextColor];
-    [informationCard addSubview:self.statusTitleLabel];
-
-    self.statusDetailLabel = [[UILabel alloc] init];
-    self.statusDetailLabel.translatesAutoresizingMaskIntoConstraints = NO;
-    self.statusDetailLabel.text = @"Найдите кафе, аптеки и другие места";
-    self.statusDetailLabel.font = [UIFont systemFontOfSize:13.0];
-    self.statusDetailLabel.textColor = [self secondaryTextColor];
-    self.statusDetailLabel.numberOfLines = 2;
-    [informationCard addSubview:self.statusDetailLabel];
-
-    UIButton *locationButton = [UIButton buttonWithType:UIButtonTypeSystem];
-    locationButton.translatesAutoresizingMaskIntoConstraints = NO;
-    [locationButton setTitle:@"◎" forState:UIControlStateNormal];
-    [locationButton setTitleColor:[self primaryTextColor] forState:UIControlStateNormal];
-    locationButton.titleLabel.font = [UIFont systemFontOfSize:26.0 weight:UIFontWeightMedium];
-    locationButton.backgroundColor = [UIColor whiteColor];
-    locationButton.layer.cornerRadius = 24.0;
-    locationButton.layer.shadowColor = [UIColor blackColor].CGColor;
-    locationButton.layer.shadowOpacity = 0.16;
-    locationButton.layer.shadowRadius = 10.0;
-    locationButton.layer.shadowOffset = CGSizeMake(0, 3);
-    locationButton.accessibilityLabel = @"Моё местоположение";
-    [locationButton addTarget:self action:@selector(centerOnUserLocation) forControlEvents:UIControlEventTouchUpInside];
-    [self.view addSubview:locationButton];
-
     [NSLayoutConstraint activateConstraints:@[
-        [searchCard.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor constant:16.0],
-        [searchCard.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor constant:-16.0],
-        [searchCard.topAnchor constraintEqualToAnchor:safeArea.topAnchor constant:10.0],
-        [searchCard.heightAnchor constraintEqualToConstant:54.0],
-
+        [searchCard.heightAnchor constraintEqualToConstant:52.0],
         [searchIcon.leadingAnchor constraintEqualToAnchor:searchCard.leadingAnchor constant:10.0],
         [searchIcon.centerYAnchor constraintEqualToAnchor:searchCard.centerYAnchor],
         [searchIcon.widthAnchor constraintEqualToConstant:34.0],
-
         [self.searchField.leadingAnchor constraintEqualToAnchor:searchIcon.trailingAnchor constant:6.0],
-        [self.searchField.trailingAnchor constraintEqualToAnchor:searchCard.trailingAnchor constant:-12.0],
+        [self.searchField.trailingAnchor constraintEqualToAnchor:searchCard.trailingAnchor constant:-14.0],
         [self.searchField.topAnchor constraintEqualToAnchor:searchCard.topAnchor],
-        [self.searchField.bottomAnchor constraintEqualToAnchor:searchCard.bottomAnchor],
+        [self.searchField.bottomAnchor constraintEqualToAnchor:searchCard.bottomAnchor]
+    ]];
+    return searchCard;
+}
 
-        [categoryScrollView.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor constant:16.0],
-        [categoryScrollView.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor],
-        [categoryScrollView.topAnchor constraintEqualToAnchor:searchCard.bottomAnchor constant:10.0],
-        [categoryScrollView.heightAnchor constraintEqualToConstant:38.0],
+- (UIView *)makeLocationCard {
+    UIView *locationCard = [[UIView alloc] init];
+    locationCard.translatesAutoresizingMaskIntoConstraints = NO;
+    locationCard.backgroundColor = [self cardColor];
+    locationCard.layer.cornerRadius = 14.0;
 
-        [categoryStack.leadingAnchor constraintEqualToAnchor:categoryScrollView.contentLayoutGuide.leadingAnchor],
-        [categoryStack.trailingAnchor constraintEqualToAnchor:categoryScrollView.contentLayoutGuide.trailingAnchor constant:-16.0],
-        [categoryStack.topAnchor constraintEqualToAnchor:categoryScrollView.contentLayoutGuide.topAnchor],
-        [categoryStack.bottomAnchor constraintEqualToAnchor:categoryScrollView.contentLayoutGuide.bottomAnchor],
-        [categoryStack.heightAnchor constraintEqualToAnchor:categoryScrollView.frameLayoutGuide.heightAnchor],
+    UILabel *locationIcon = [[UILabel alloc] init];
+    locationIcon.translatesAutoresizingMaskIntoConstraints = NO;
+    locationIcon.text = @"⌖";
+    locationIcon.font = [UIFont systemFontOfSize:25.0 weight:UIFontWeightRegular];
+    locationIcon.textColor = [self accentColor];
+    locationIcon.textAlignment = NSTextAlignmentCenter;
+    [locationCard addSubview:locationIcon];
 
-        [informationCard.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor constant:12.0],
-        [informationCard.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor constant:-12.0],
-        [informationCard.bottomAnchor constraintEqualToAnchor:safeArea.bottomAnchor constant:-8.0],
-        [informationCard.heightAnchor constraintEqualToConstant:112.0],
+    self.statusTitleLabel = [[UILabel alloc] init];
+    self.statusTitleLabel.translatesAutoresizingMaskIntoConstraints = NO;
+    self.statusTitleLabel.text = @"Ищем геопозицию…";
+    self.statusTitleLabel.font = [UIFont systemFontOfSize:15.0 weight:UIFontWeightSemibold];
+    self.statusTitleLabel.textColor = [self primaryTextColor];
+    self.statusTitleLabel.numberOfLines = 1;
+    [locationCard addSubview:self.statusTitleLabel];
 
-        [self.statusTitleLabel.leadingAnchor constraintEqualToAnchor:informationCard.leadingAnchor constant:18.0],
-        [self.statusTitleLabel.trailingAnchor constraintEqualToAnchor:informationCard.trailingAnchor constant:-18.0],
-        [self.statusTitleLabel.topAnchor constraintEqualToAnchor:informationCard.topAnchor constant:20.0],
+    self.statusDetailLabel = [[UILabel alloc] init];
+    self.statusDetailLabel.translatesAutoresizingMaskIntoConstraints = NO;
+    self.statusDetailLabel.text = @"Разрешите доступ, чтобы найти вас на карте";
+    self.statusDetailLabel.font = [UIFont systemFontOfSize:12.0];
+    self.statusDetailLabel.textColor = [self secondaryTextColor];
+    self.statusDetailLabel.numberOfLines = 2;
+    [locationCard addSubview:self.statusDetailLabel];
 
+    [NSLayoutConstraint activateConstraints:@[
+        [locationCard.heightAnchor constraintGreaterThanOrEqualToConstant:60.0],
+        [locationIcon.leadingAnchor constraintEqualToAnchor:locationCard.leadingAnchor constant:10.0],
+        [locationIcon.centerYAnchor constraintEqualToAnchor:locationCard.centerYAnchor],
+        [locationIcon.widthAnchor constraintEqualToConstant:38.0],
+        [self.statusTitleLabel.leadingAnchor constraintEqualToAnchor:locationIcon.trailingAnchor constant:8.0],
+        [self.statusTitleLabel.trailingAnchor constraintEqualToAnchor:locationCard.trailingAnchor constant:-12.0],
+        [self.statusTitleLabel.topAnchor constraintEqualToAnchor:locationCard.topAnchor constant:12.0],
         [self.statusDetailLabel.leadingAnchor constraintEqualToAnchor:self.statusTitleLabel.leadingAnchor],
         [self.statusDetailLabel.trailingAnchor constraintEqualToAnchor:self.statusTitleLabel.trailingAnchor],
-        [self.statusDetailLabel.topAnchor constraintEqualToAnchor:self.statusTitleLabel.bottomAnchor constant:6.0],
-
-        [locationButton.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor constant:-20.0],
-        [locationButton.bottomAnchor constraintEqualToAnchor:informationCard.topAnchor constant:-14.0],
-        [locationButton.widthAnchor constraintEqualToConstant:48.0],
-        [locationButton.heightAnchor constraintEqualToConstant:48.0]
+        [self.statusDetailLabel.topAnchor constraintEqualToAnchor:self.statusTitleLabel.bottomAnchor constant:3.0],
+        [self.statusDetailLabel.bottomAnchor constraintLessThanOrEqualToAnchor:locationCard.bottomAnchor constant:-10.0]
     ]];
+    return locationCard;
+}
+
+- (UILabel *)makeSectionTitle:(NSString *)title {
+    UILabel *label = [[UILabel alloc] init];
+    label.translatesAutoresizingMaskIntoConstraints = NO;
+    label.text = title;
+    label.font = [UIFont systemFontOfSize:17.0 weight:UIFontWeightSemibold];
+    label.textColor = [self primaryTextColor];
+    [label.heightAnchor constraintEqualToConstant:22.0].active = YES;
+    return label;
+}
+
+- (UIScrollView *)makeCategoryScrollView {
+    UIScrollView *scrollView = [[UIScrollView alloc] init];
+    scrollView.translatesAutoresizingMaskIntoConstraints = NO;
+    scrollView.showsHorizontalScrollIndicator = NO;
+
+    UIStackView *stack = [[UIStackView alloc] init];
+    stack.translatesAutoresizingMaskIntoConstraints = NO;
+    stack.axis = UILayoutConstraintAxisHorizontal;
+    stack.spacing = 10.0;
+    [scrollView addSubview:stack];
+
+    NSArray<NSArray<NSString *> *> *categories = @[
+        @[@"Кафе", @"☕"],
+        @[@"Аптеки", @"✚"],
+        @[@"Магазины", @"▣"],
+        @[@"Парки", @"✿"]
+    ];
+    for (NSArray<NSString *> *category in categories) {
+        UIButton *button = [self makeCategoryButtonWithTitle:category[0] icon:category[1]];
+        [button addTarget:self action:@selector(categoryButtonTapped:) forControlEvents:UIControlEventTouchUpInside];
+        [stack addArrangedSubview:button];
+        [button.widthAnchor constraintEqualToConstant:104.0].active = YES;
+    }
+
+    [NSLayoutConstraint activateConstraints:@[
+        [scrollView.heightAnchor constraintEqualToConstant:86.0],
+        [stack.leadingAnchor constraintEqualToAnchor:scrollView.contentLayoutGuide.leadingAnchor],
+        [stack.trailingAnchor constraintEqualToAnchor:scrollView.contentLayoutGuide.trailingAnchor],
+        [stack.topAnchor constraintEqualToAnchor:scrollView.contentLayoutGuide.topAnchor],
+        [stack.bottomAnchor constraintEqualToAnchor:scrollView.contentLayoutGuide.bottomAnchor],
+        [stack.heightAnchor constraintEqualToAnchor:scrollView.frameLayoutGuide.heightAnchor]
+    ]];
+    return scrollView;
+}
+
+- (UIButton *)makeCategoryButtonWithTitle:(NSString *)title icon:(NSString *)icon {
+    UIButton *button = [UIButton buttonWithType:UIButtonTypeCustom];
+    button.translatesAutoresizingMaskIntoConstraints = NO;
+    button.backgroundColor = [self cardColor];
+    button.layer.cornerRadius = 14.0;
+    button.accessibilityLabel = title;
+    [button.heightAnchor constraintEqualToConstant:86.0].active = YES;
+
+    UILabel *iconLabel = [[UILabel alloc] init];
+    iconLabel.translatesAutoresizingMaskIntoConstraints = NO;
+    iconLabel.text = icon;
+    iconLabel.font = [UIFont systemFontOfSize:25.0 weight:UIFontWeightMedium];
+    iconLabel.textColor = [self accentColor];
+    iconLabel.textAlignment = NSTextAlignmentCenter;
+    [button addSubview:iconLabel];
+
+    UILabel *titleLabel = [[UILabel alloc] init];
+    titleLabel.translatesAutoresizingMaskIntoConstraints = NO;
+    titleLabel.text = title;
+    titleLabel.font = [UIFont systemFontOfSize:12.0 weight:UIFontWeightMedium];
+    titleLabel.textColor = [self primaryTextColor];
+    titleLabel.textAlignment = NSTextAlignmentCenter;
+    titleLabel.adjustsFontSizeToFitWidth = YES;
+    [button addSubview:titleLabel];
+
+    [NSLayoutConstraint activateConstraints:@[
+        [iconLabel.topAnchor constraintEqualToAnchor:button.topAnchor constant:10.0],
+        [iconLabel.centerXAnchor constraintEqualToAnchor:button.centerXAnchor],
+        [iconLabel.heightAnchor constraintEqualToConstant:31.0],
+        [iconLabel.leadingAnchor constraintEqualToAnchor:button.leadingAnchor constant:4.0],
+        [iconLabel.trailingAnchor constraintEqualToAnchor:button.trailingAnchor constant:-4.0],
+        [titleLabel.leadingAnchor constraintEqualToAnchor:button.leadingAnchor constant:4.0],
+        [titleLabel.trailingAnchor constraintEqualToAnchor:button.trailingAnchor constant:-4.0],
+        [titleLabel.topAnchor constraintEqualToAnchor:iconLabel.bottomAnchor constant:4.0],
+        [titleLabel.bottomAnchor constraintLessThanOrEqualToAnchor:button.bottomAnchor constant:-8.0]
+    ]];
+    return button;
+}
+
+- (UIView *)makeNearbyCard {
+    UIView *card = [[UIView alloc] init];
+    card.translatesAutoresizingMaskIntoConstraints = NO;
+    card.backgroundColor = [self cardColor];
+    card.layer.cornerRadius = 14.0;
+    [card.heightAnchor constraintGreaterThanOrEqualToConstant:58.0].active = YES;
+
+    UILabel *title = [[UILabel alloc] init];
+    title.translatesAutoresizingMaskIntoConstraints = NO;
+    title.text = @"Откройте места на карте";
+    title.font = [UIFont systemFontOfSize:14.0 weight:UIFontWeightMedium];
+    title.textColor = [self primaryTextColor];
+    [card addSubview:title];
+
+    UILabel *detail = [[UILabel alloc] init];
+    detail.translatesAutoresizingMaskIntoConstraints = NO;
+    detail.text = @"Выберите категорию или найдите адрес";
+    detail.font = [UIFont systemFontOfSize:12.0];
+    detail.textColor = [self secondaryTextColor];
+    detail.numberOfLines = 2;
+    [card addSubview:detail];
+
+    [NSLayoutConstraint activateConstraints:@[
+        [title.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:14.0],
+        [title.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-14.0],
+        [title.topAnchor constraintEqualToAnchor:card.topAnchor constant:10.0],
+        [detail.leadingAnchor constraintEqualToAnchor:title.leadingAnchor],
+        [detail.trailingAnchor constraintEqualToAnchor:title.trailingAnchor],
+        [detail.topAnchor constraintEqualToAnchor:title.bottomAnchor constant:3.0],
+        [detail.bottomAnchor constraintLessThanOrEqualToAnchor:card.bottomAnchor constant:-9.0]
+    ]];
+    return card;
+}
+
+- (UIView *)makeBottomNavigation {
+    UIView *navigation = [[UIView alloc] init];
+    navigation.translatesAutoresizingMaskIntoConstraints = NO;
+    navigation.backgroundColor = [UIColor colorWithWhite:0.105 alpha:1.0];
+
+    UIView *separator = [[UIView alloc] init];
+    separator.translatesAutoresizingMaskIntoConstraints = NO;
+    separator.backgroundColor = [UIColor colorWithWhite:0.20 alpha:1.0];
+    [navigation addSubview:separator];
+
+    UIStackView *items = [[UIStackView alloc] init];
+    items.translatesAutoresizingMaskIntoConstraints = NO;
+    items.axis = UILayoutConstraintAxisHorizontal;
+    items.distribution = UIStackViewDistributionFillEqually;
+    [navigation addSubview:items];
+
+    NSArray<NSArray<NSString *> *> *tabs = @[
+        @[@"⌖", @"Карта"],
+        @[@"⌕", @"Поиск"],
+        @[@"♡", @"Места"],
+        @[@"⋯", @"Ещё"]
+    ];
+    [tabs enumerateObjectsUsingBlock:^(NSArray<NSString *> *tab, NSUInteger index, BOOL *stop) {
+        UIButton *button = [UIButton buttonWithType:UIButtonTypeSystem];
+        button.tag = (NSInteger)index;
+        button.titleLabel.numberOfLines = 2;
+        button.titleLabel.textAlignment = NSTextAlignmentCenter;
+        button.titleLabel.font = [UIFont systemFontOfSize:11.0 weight:UIFontWeightMedium];
+        button.titleLabel.lineBreakMode = NSLineBreakByWordWrapping;
+        [button setTitle:[NSString stringWithFormat:@"%@\n%@", tab[0], tab[1]] forState:UIControlStateNormal];
+        [button setTitleColor:index == 0 ? [self accentColor] : [self secondaryTextColor]
+                     forState:UIControlStateNormal];
+        [button addTarget:self action:@selector(tabButtonTapped:) forControlEvents:UIControlEventTouchUpInside];
+        [items addArrangedSubview:button];
+    }];
+
+    [NSLayoutConstraint activateConstraints:@[
+        [separator.leadingAnchor constraintEqualToAnchor:navigation.leadingAnchor],
+        [separator.trailingAnchor constraintEqualToAnchor:navigation.trailingAnchor],
+        [separator.topAnchor constraintEqualToAnchor:navigation.topAnchor],
+        [separator.heightAnchor constraintEqualToConstant:1.0],
+        [items.leadingAnchor constraintEqualToAnchor:navigation.leadingAnchor],
+        [items.trailingAnchor constraintEqualToAnchor:navigation.trailingAnchor],
+        [items.topAnchor constraintEqualToAnchor:separator.bottomAnchor],
+        [items.bottomAnchor constraintEqualToAnchor:navigation.bottomAnchor]
+    ]];
+    return navigation;
+}
+
+- (UIColor *)panelColor {
+    return [UIColor colorWithWhite:0.075 alpha:1.0];
+}
+
+- (UIColor *)cardColor {
+    return [UIColor colorWithWhite:0.15 alpha:1.0];
 }
 
 - (UIColor *)primaryTextColor {
-    return [UIColor colorWithRed:0.12 green:0.15 blue:0.18 alpha:1.0];
+    return [UIColor colorWithWhite:0.96 alpha:1.0];
 }
 
 - (UIColor *)secondaryTextColor {
-    return [UIColor colorWithRed:0.43 green:0.47 blue:0.50 alpha:1.0];
+    return [UIColor colorWithWhite:0.62 alpha:1.0];
+}
+
+- (UIColor *)accentColor {
+    return [UIColor colorWithRed:0.29 green:0.72 blue:0.98 alpha:1.0];
 }
 
 - (void)categoryButtonTapped:(UIButton *)sender {
-    NSString *query = sender.currentTitle;
+    NSString *query = sender.accessibilityLabel;
     self.searchField.text = query;
     [self searchForQuery:query];
+}
+
+- (void)tabButtonTapped:(UIButton *)sender {
+    switch (sender.tag) {
+        case 0:
+            [self centerOnUserLocation];
+            break;
+        case 1:
+            [self.searchField becomeFirstResponder];
+            break;
+        case 2:
+            self.statusTitleLabel.text = @"Сохранённых мест пока нет";
+            self.statusDetailLabel.text = @"Найденные места можно открыть на карте";
+            break;
+        default:
+            self.statusTitleLabel.text = @"Исследуйте карту";
+            self.statusDetailLabel.text = @"Введите адрес или выберите категорию";
+            break;
+    }
 }
 
 - (BOOL)textFieldShouldReturn:(UITextField *)textField {
@@ -222,6 +468,7 @@
         dispatch_async(dispatch_get_main_queue(), ^{
             __strong typeof(weakSelf) strongSelf = weakSelf;
             if (!strongSelf || strongSelf.activeSearch != search) return;
+            strongSelf.activeSearch = nil;
 
             if (error) {
                 strongSelf.statusTitleLabel.text = @"Не удалось выполнить поиск";
@@ -261,37 +508,115 @@
 }
 
 - (void)centerOnUserLocation {
-    CLLocation *location = self.locationManager.location;
-    if (!location) {
+    CLAuthorizationStatus status = [CLLocationManager authorizationStatus];
+    if (status == kCLAuthorizationStatusNotDetermined) {
+        self.shouldCenterOnNextLocation = YES;
+        self.statusTitleLabel.text = @"Запрашиваем разрешение…";
+        self.statusDetailLabel.text = @"Разрешите OLDGis доступ к геопозиции";
         [self.locationManager requestWhenInUseAuthorization];
-        [self.locationManager startUpdatingLocation];
-        self.statusTitleLabel.text = @"Определяем местоположение…";
-        self.statusDetailLabel.text = @"Проверьте разрешение на геолокацию";
         return;
     }
 
-    MKCoordinateRegion region = MKCoordinateRegionMakeWithDistance(location.coordinate, 1200.0, 1200.0);
-    [self.mapView setRegion:region animated:YES];
+    if (status == kCLAuthorizationStatusDenied || status == kCLAuthorizationStatusRestricted) {
+        self.statusTitleLabel.text = @"Геопозиция выключена";
+        self.statusDetailLabel.text = @"Нажмите, чтобы открыть настройки приложения";
+        NSURL *settingsURL = [NSURL URLWithString:UIApplicationOpenSettingsURLString];
+        [[UIApplication sharedApplication] openURL:settingsURL options:@{} completionHandler:nil];
+        return;
+    }
+
+    self.shouldCenterOnNextLocation = YES;
+    if (self.lastUserLocation) {
+        [self centerMapOnLocation:self.lastUserLocation];
+    } else {
+        self.statusTitleLabel.text = @"Определяем местоположение…";
+        self.statusDetailLabel.text = @"Подождите немного и попробуйте снова";
+        [self.locationManager startUpdatingLocation];
+    }
+}
+
+- (void)handleAuthorizationStatus:(CLAuthorizationStatus)status {
+    if (![CLLocationManager locationServicesEnabled]) {
+        [self.locationManager stopUpdatingLocation];
+        self.statusTitleLabel.text = @"Службы геолокации выключены";
+        self.statusDetailLabel.text = @"Включите их в настройках iPhone";
+        return;
+    }
+
+    switch (status) {
+        case kCLAuthorizationStatusNotDetermined:
+            self.statusTitleLabel.text = @"Разрешить геопозицию";
+            self.statusDetailLabel.text = @"Она нужна, чтобы показать вас на карте";
+            [self.locationManager requestWhenInUseAuthorization];
+            break;
+        case kCLAuthorizationStatusAuthorizedWhenInUse:
+        case kCLAuthorizationStatusAuthorizedAlways:
+            self.statusTitleLabel.text = @"Определяем местоположение…";
+            self.statusDetailLabel.text = @"Это может занять несколько секунд";
+            [self.locationManager startUpdatingLocation];
+            break;
+        case kCLAuthorizationStatusDenied:
+            [self.locationManager stopUpdatingLocation];
+            self.statusTitleLabel.text = @"Доступ к геопозиции запрещён";
+            self.statusDetailLabel.text = @"Нажмите кнопку геопозиции, чтобы открыть настройки";
+            break;
+        case kCLAuthorizationStatusRestricted:
+            [self.locationManager stopUpdatingLocation];
+            self.statusTitleLabel.text = @"Геопозиция недоступна";
+            self.statusDetailLabel.text = @"Доступ ограничен настройками устройства";
+            break;
+    }
+}
+
+- (void)locationManager:(CLLocationManager *)manager didChangeAuthorizationStatus:(CLAuthorizationStatus)status {
+    (void)manager;
+    [self handleAuthorizationStatus:status];
+}
+
+- (void)locationManagerDidChangeAuthorization:(CLLocationManager *)manager {
+    if (@available(iOS 14.0, *)) {
+        [self handleAuthorizationStatus:manager.authorizationStatus];
+    }
 }
 
 - (void)locationManager:(CLLocationManager *)manager didUpdateLocations:(NSArray<CLLocation *> *)locations {
     (void)manager;
-    if (self.hasCenteredOnUserLocation || self.searchAnnotations.count > 0) return;
-
     CLLocation *location = locations.lastObject;
-    if (!location) return;
+    if (!location || !CLLocationCoordinate2DIsValid(location.coordinate) || location.horizontalAccuracy < 0.0 ||
+        [[NSDate date] timeIntervalSinceDate:location.timestamp] > 120.0) {
+        return;
+    }
 
-    self.hasCenteredOnUserLocation = YES;
-    MKCoordinateRegion region = MKCoordinateRegionMakeWithDistance(location.coordinate, 1800.0, 1800.0);
+    self.lastUserLocation = location;
+    if (self.searchField.text.length == 0 && self.searchAnnotations.count == 0) {
+        self.statusTitleLabel.text = @"Ваше местоположение";
+        if (location.horizontalAccuracy > 0.0) {
+            self.statusDetailLabel.text = [NSString stringWithFormat:@"Точность около %.0f м",
+                                           location.horizontalAccuracy];
+        } else {
+            self.statusDetailLabel.text = @"Геопозиция обновлена";
+        }
+    }
+
+    if (self.shouldCenterOnNextLocation ||
+        (!self.hasCenteredOnUserLocation && self.searchAnnotations.count == 0)) {
+        [self centerMapOnLocation:location];
+    }
+}
+
+- (void)centerMapOnLocation:(CLLocation *)location {
+    if (!CLLocationCoordinate2DIsValid(location.coordinate)) return;
+    MKCoordinateRegion region = MKCoordinateRegionMakeWithDistance(location.coordinate, 1400.0, 1400.0);
     [self.mapView setRegion:region animated:YES];
+    self.hasCenteredOnUserLocation = YES;
+    self.shouldCenterOnNextLocation = NO;
 }
 
 - (void)locationManager:(CLLocationManager *)manager didFailWithError:(NSError *)error {
     (void)manager;
     if (error.code == kCLErrorDenied) {
-        self.statusTitleLabel.text = @"Доступ к геопозиции запрещён";
-        self.statusDetailLabel.text = @"Разрешите доступ в настройках iPhone";
-    } else if (error.code != kCLErrorLocationUnknown) {
+        [self handleAuthorizationStatus:[CLLocationManager authorizationStatus]];
+    } else if (error.code != kCLErrorLocationUnknown && self.searchAnnotations.count == 0) {
         self.statusTitleLabel.text = @"Геопозиция недоступна";
         self.statusDetailLabel.text = error.localizedDescription;
     }

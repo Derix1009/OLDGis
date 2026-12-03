@@ -34,6 +34,14 @@ jobs:
             CODE_SIGNING_IDENTITY="" \
             build
 
+      - name: Verify app icon
+        working-directory: OLDGis
+        run: |
+          APP_PATH="build/DerivedData/Build/Products/Release-iphoneos/OLDGis.app"
+          test -s "$APP_PATH/Assets.car"
+          APP_ICON_NAME=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIcons:CFBundlePrimaryIcon:CFBundleIconName' "$APP_PATH/Info.plist")
+          test "$APP_ICON_NAME" = "AppIcon"
+
       - name: Pseudo-sign app with AppSync entitlement
         working-directory: OLDGis
         run: |

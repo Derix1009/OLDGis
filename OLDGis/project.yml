@@ -14,7 +14,6 @@ targets:
       - path: OGAppDelegate.m
       - path: OGRootViewController.h
       - path: OGRootViewController.m
-    resources:
       - path: Assets.xcassets
     dependencies:
       - sdk: MapKit.framework

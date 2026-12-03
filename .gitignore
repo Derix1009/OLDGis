@@ -1,0 +1,6 @@
+OLDGis/.theos/
+OLDGis/build/
+OLDGis/DerivedData/
+OLDGis/OLDGis.xcodeproj/
+OLDGis/Payload/
+OLDGis/*.ipa

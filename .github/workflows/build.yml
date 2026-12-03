@@ -1,45 +1,53 @@
 name: Build OLDGis IPA
 
 on:
-workflow_dispatch:
-push:
-branches: [ main, master ]
+  workflow_dispatch:
+  push:
+    branches: [ main, master ]
 
 jobs:
-build:
-runs-on: macos-latest
-steps:
-  - name: Checkout code
-    uses: actions/checkout@v4
+  build:
+    runs-on: macos-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
 
-  - name: Install XcodeGen
-    run: brew install xcodegen
+      - name: Install XcodeGen
+        run: brew install xcodegen
 
-  - name: Generate Xcode project
-    run: xcodegen generate
+      - name: Generate Xcode project
+        working-directory: OLDGis
+        run: xcodegen generate
 
-  - name: Build iOS app (arm64, unsigned)
-    run: |
-      xcodebuild \
-        -project OLDGis.xcodeproj \
-        -scheme OLDGis \
-        -configuration Release \
-        -sdk iphoneos \
-        -arch arm64 \
-        CODE_SIGNING_ALLOWED=NO \
-        CODE_SIGNING_REQUIRED=NO \
-        CODE_SIGNING_IDENTITY="" \
-        build
+      - name: Build iOS app (arm64, unsigned)
+        working-directory: OLDGis
+        run: |
+          xcodebuild \
+            -project OLDGis.xcodeproj \
+            -scheme OLDGis \
+            -configuration Release \
+            -sdk iphoneos \
+            -arch arm64 \
+            -derivedDataPath build/DerivedData \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_IDENTITY="" \
+            build
 
-  - name: Package into IPA
-    run: |
-      mkdir -p Payload
-      APP_PATH=$(find ~/Library/Developer/Xcode/DerivedData -name "OLDGis.app" -type d | head -n 1)
-      cp -R "$APP_PATH" Payload/
-      zip -r OLDGis.ipa Payload
+      - name: Package into IPA
+        working-directory: OLDGis
+        run: |
+          APP_PATH="build/DerivedData/Build/Products/Release-iphoneos/OLDGis.app"
+          test -f "$APP_PATH/OLDGis"
+          test -f "$APP_PATH/Info.plist"
+          rm -rf Payload OLDGis.ipa
+          mkdir -p Payload
+          cp -R "$APP_PATH" Payload/
+          ditto -c -k --sequesterRsrc --keepParent Payload OLDGis.ipa
+          unzip -t OLDGis.ipa
 
-  - name: Upload IPA artifact
-    uses: actions/upload-artifact@v4
-    with:
-      name: OLDGis-ipa
-      path: OLDGis.ipa
+      - name: Upload IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: OLDGis-ipa
+          path: OLDGis/OLDGis.ipa

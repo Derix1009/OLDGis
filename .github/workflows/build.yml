@@ -12,8 +12,8 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v4
 
-      - name: Install XcodeGen
-        run: brew install xcodegen
+      - name: Install XcodeGen and ldid
+        run: brew install xcodegen ldid
 
       - name: Generate Xcode project
         working-directory: OLDGis
@@ -33,6 +33,16 @@ jobs:
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGNING_IDENTITY="" \
             build
+
+      - name: Pseudo-sign app with AppSync entitlement
+        working-directory: OLDGis
+        run: |
+          APP_PATH="build/DerivedData/Build/Products/Release-iphoneos/OLDGis.app"
+          test -f "$APP_PATH/OLDGis"
+          ldid -w "-SResources/OLDGis.entitlements" "$APP_PATH"
+          ldid -e "$APP_PATH/OLDGis" > build/embedded-entitlements.plist
+          APPLICATION_IDENTIFIER=$(/usr/libexec/PlistBuddy -c 'Print :application-identifier' build/embedded-entitlements.plist)
+          test "$APPLICATION_IDENTIFIER" = "com.derix.oldgis"
 
       - name: Package into IPA
         working-directory: OLDGis

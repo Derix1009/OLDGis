@@ -39,7 +39,7 @@ jobs:
         run: |
           APP_PATH="build/DerivedData/Build/Products/Release-iphoneos/OLDGis.app"
           test -f "$APP_PATH/OLDGis"
-          ldid -w "-SResources/OLDGis.entitlements" "$APP_PATH"
+          ldid "-SResources/OLDGis.entitlements" "$APP_PATH/OLDGis"
           ldid -e "$APP_PATH/OLDGis" > build/embedded-entitlements.plist
           APPLICATION_IDENTIFIER=$(/usr/libexec/PlistBuddy -c 'Print :application-identifier' build/embedded-entitlements.plist)
           test "$APPLICATION_IDENTIFIER" = "com.derix.oldgis"
